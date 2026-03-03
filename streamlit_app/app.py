@@ -94,13 +94,58 @@ def parse_manual(text: str) -> list[dict]:
     ]
 
 
+def parse_csv_direct(text: str, delimiter: str) -> list[dict]:
+    """
+    Modo CSV direto: cada linha já está no formato Frente;Verso (ou Frente,Verso).
+    Linhas vazias são ignoradas. Suporta 2 ou 3 colunas (a 3ª é tratada como tag
+    interna da linha e sobrescreve o campo de tag global se presente).
+    """
+    cards = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split(delimiter)
+        front = parts[0].strip() if len(parts) > 0 else ""
+        back  = parts[1].strip() if len(parts) > 1 else ""
+        # 3ª coluna opcional vira tag da linha
+        inline_tag = parts[2].strip() if len(parts) > 2 else None
+        if front or back:
+            cards.append({"front": front, "back": back, "_inline_tag": inline_tag})
+    return cards
+
+
+def detect_format(text: str, delimiter: str) -> str:
+    """
+    Detecta automaticamente o formato mais provável do texto.
+    Retorna 'csv_direct', 'automatic' ou 'manual'.
+    """
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    if not lines:
+        return "manual"
+
+    # Se a maioria das linhas contém o delimitador → CSV direto
+    lines_with_delim = sum(1 for l in lines if delimiter in l)
+    if lines_with_delim / len(lines) >= 0.7:
+        return "csv_direct"
+
+    # Se contém palavras-chave de pergunta/resposta → automático
+    kw = re.compile(r"(?:pergunta|resposta|question|answer|front|back|frente|verso)\s*:", re.IGNORECASE)
+    if any(kw.search(l) for l in lines):
+        return "automatic"
+
+    return "manual"
+
+
 def build_csv(cards: list[dict], delimiter: str, tag: str) -> bytes:
     """Monta o conteúdo CSV e retorna bytes UTF-8 com BOM."""
     lines = []
     for card in cards:
         parts = [sanitize_field(card["front"]), sanitize_field(card["back"])]
-        if tag.strip():
-            parts.append(sanitize_field(tag))
+        # Tag inline (modo CSV direto) tem prioridade sobre a tag global
+        effective_tag = card.get("_inline_tag") or tag.strip()
+        if effective_tag:
+            parts.append(sanitize_field(effective_tag))
         lines.append(delimiter.join(parts))
 
     content = "\n".join(lines)
@@ -120,26 +165,45 @@ text_input = st.text_area(
     "📋 Texto de entrada",
     height=260,
     placeholder=(
-        "Modo automático:\n"
+        "── CSV direto (detectado automaticamente) ──\n"
+        "O que é osmose?;Difusão de água através de membrana.\n"
+        "O que é DNA?;Ácido desoxirribonucleico.\n\n"
+        "── Modo automático ──\n"
         "Pergunta: O que é osmose?\n"
-        "Resposta: Difusão de água através de membrana semipermeável.\n\n"
-        "Pergunta: O que é DNA?\n"
-        "Resposta: Ácido desoxirribonucleico.\n\n"
-        "──────────────────────────────\n"
-        "Modo manual: cada bloco separado por linha em branco\n"
+        "Resposta: Difusão de água.\n\n"
+        "── Modo manual ──\n"
+        "Cada bloco separado por linha em branco\n"
         "vira um flashcard com o verso vazio."
     ),
 )
+
+# Detecção automática de formato ao digitar
+auto_detected = ""
+if text_input.strip():
+    auto_detected = detect_format(text_input.strip(), ";")  # usa ; para detectar (padrão)
 
 # Opções em colunas
 col1, col2, col3 = st.columns(3)
 
 with col1:
+    mode_options = ["csv_direct", "automatic", "manual"]
+    mode_labels  = {
+        "csv_direct": "CSV direto (Frente;Verso)",
+        "automatic":  "Automático (Pergunta/Resposta)",
+        "manual":     "Manual (por parágrafo)",
+    }
+    # Pré-seleciona o modo detectado automaticamente
+    default_index = mode_options.index(auto_detected) if auto_detected in mode_options else 0
     mode = st.selectbox(
         "⚙️ Modo",
-        options=["manual", "automatic"],
-        format_func=lambda x: "Manual (por parágrafo)" if x == "manual" else "Automático (Pergunta/Resposta)",
+        options=mode_options,
+        index=default_index,
+        format_func=lambda x: mode_labels[x],
     )
+    if auto_detected and auto_detected != mode:
+        st.caption(f"💡 Detectado: **{mode_labels[auto_detected]}**")
+    elif auto_detected:
+        st.caption(f"✅ Formato detectado automaticamente")
 
 with col2:
     delimiter_label = st.selectbox(
@@ -160,7 +224,13 @@ csv_bytes: bytes | None = None
 error_msg: str = ""
 
 if text_input.strip():
-    cards = parse_automatic(text_input.strip()) if mode == "automatic" else parse_manual(text_input.strip())
+    if mode == "automatic":
+        cards = parse_automatic(text_input.strip())
+    elif mode == "csv_direct":
+        cards = parse_csv_direct(text_input.strip(), delimiter)
+    else:
+        cards = parse_manual(text_input.strip())
+
     if cards:
         csv_bytes = build_csv(cards, delimiter, tag)
     else:
@@ -201,17 +271,18 @@ if show_preview:
 
         import pandas as pd
 
-        df_data = {"#": range(1, len(cards) + 1), "Frente": [], "Verso": []}
-        if tag.strip():
-            df_data["Tag"] = []
+        df_data = {"#": list(range(1, len(cards) + 1)), "Frente": [], "Verso": [], "Tag": []}
 
         for card in cards:
             df_data["Frente"].append(card["front"])
             df_data["Verso"].append(card["back"] if card["back"] else "—")
-            if tag.strip():
-                df_data["Tag"].append(tag)
+            effective_tag = card.get("_inline_tag") or tag.strip() or "—"
+            df_data["Tag"].append(effective_tag)
 
         df = pd.DataFrame(df_data)
+        # Remove coluna Tag se todas forem "—"
+        if all(t == "—" for t in df_data["Tag"]):
+            df = df.drop(columns=["Tag"])
         st.dataframe(df, use_container_width=True, hide_index=True)
 
         if len(cards) > 50:
@@ -231,5 +302,18 @@ with st.expander("📥 Como importar no Anki"):
            - **Codificação:** UTF-8
         4. Se usou **Tag**, mapeie a 3ª coluna para o campo *Tags*
         5. Clique em **Importar** ✅
+        """
+    )
+
+with st.expander("ℹ️ Sobre os modos de processamento"):
+    st.markdown(
+        """
+        | Modo | Quando usar | Exemplo de entrada |
+        |------|-------------|-------------------|
+        | **CSV direto** | Texto já tem `Frente;Verso` em cada linha | `O que é DNA?;Ácido desoxirribonucleico.` |
+        | **Automático** | Texto tem `Pergunta:` / `Resposta:` | `Pergunta: ...\\nResposta: ...` |
+        | **Manual** | Texto corrido sem marcadores | Cada parágrafo vira a frente; verso fica vazio |
+
+        > O modo é **detectado automaticamente** ao colar o texto, mas você pode alterar manualmente.
         """
     )
