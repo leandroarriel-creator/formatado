@@ -1,0 +1,18 @@
+# Dependências
+node_modules/
+dist/
+build/
+
+# Envs
+.env
+*.local
+
+# Logs
+*.log
+npm-debug.log*
+
+# macOS
+.DS_Store
+
+# Editor
+.vscode/

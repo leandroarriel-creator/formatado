@@ -1,0 +1,25 @@
+version: '3.9'
+
+services:
+  server:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    container_name: anki-server
+    restart: unless-stopped
+    environment:
+      PORT: 3001
+      CLIENT_ORIGIN: http://localhost
+    ports:
+      - '3001:3001'
+
+  client:
+    build:
+      context: ./client
+      dockerfile: Dockerfile
+    container_name: anki-client
+    restart: unless-stopped
+    ports:
+      - '80:80'
+    depends_on:
+      - server

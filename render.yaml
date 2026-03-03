@@ -1,0 +1,27 @@
+# render.yaml — Infraestrutura como código para o Render.com
+# Documentação: https://render.com/docs/blueprint-spec
+#
+# Como usar:
+#   1. Faça push deste repositório no GitHub
+#   2. No Render: New → Blueprint → conecte o repositório
+#   3. O Render criará o serviço automaticamente
+#
+# Após o deploy, copie a URL gerada (ex: https://anki-server.onrender.com)
+# e configure CLIENT_ORIGIN e VITE_API_URL conforme indicado abaixo.
+
+services:
+  - type: web
+    name: anki-csv-server
+    runtime: node
+    rootDir: server
+    buildCommand: npm install
+    startCommand: node src/server.js
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: 3001
+      - key: NODE_ENV
+        value: production
+      - key: CLIENT_ORIGIN
+        # Substitua pela URL real do seu frontend no Vercel após o primeiro deploy
+        value: https://seu-app.vercel.app
