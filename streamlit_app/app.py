@@ -1,15 +1,16 @@
 """
-Formatador para Anki — versão Streamlit
-========================================
-Converte texto bruto em arquivo .csv compatível com o Anki.
+Formatador para Anki / AlgoApp — versão Streamlit
+===================================================
+Converte texto bruto em arquivo .csv (Anki) ou .xml (AlgoApp).
 
 Funcionalidades:
   - Modo automático: detecta pares Pergunta/Resposta
   - Modo manual: cada parágrafo vira a frente do flashcard
+  - Modo CSV direto: texto já em formato Frente;Verso
   - Delimitador configurável (; ou ,)
-  - Tag Anki opcional (3ª coluna)
+  - Tag opcional
+  - Saída: CSV (Anki) ou XML (AlgoApp)
   - Preview da tabela antes de baixar
-  - Download do arquivo flashcards.csv (UTF-8 com BOM)
 """
 
 import re
@@ -153,10 +154,66 @@ def build_csv(cards: list[dict], delimiter: str, tag: str) -> bytes:
     return ("\ufeff" + content).encode("utf-8")
 
 
+def escape_xml(value: str) -> str:
+    """Escapa caracteres especiais para uso seguro dentro de XML."""
+    return (
+        str(value or "")
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+        .replace("'", "&apos;")
+    )
+
+
+def build_algoapp_xml(cards: list[dict], deck_name: str, tag: str) -> bytes:
+    """
+    Gera o XML no formato AlgoApp (.xml).
+
+    Estrutura gerada:
+      <deck name="...">
+        <fields>
+          <text name="Front" sides="11" />
+          <text name="Back"  sides="01" />
+        </fields>
+        <cards>
+          <card [tags="..."]>
+            <field name="Front">...</field>
+            <field name="Back">...</field>
+          </card>
+          ...
+        </cards>
+      </deck>
+    """
+    lines = ['<?xml version="1.0" encoding="UTF-8"?>']
+    safe_deck = escape_xml(deck_name.strip() or "Meu Deck")
+    lines.append(f'<deck name="{safe_deck}">')
+
+    # Definição dos campos
+    lines.append("  <fields>")
+    lines.append('    <text name="Front" sides="11" />')
+    lines.append('    <text name="Back"  sides="01" />')
+    lines.append("  </fields>")
+
+    # Cartões
+    lines.append("  <cards>")
+    for card in cards:
+        effective_tag = card.get("_inline_tag") or tag.strip()
+        tag_attr = f' tags="{escape_xml(effective_tag)}"' if effective_tag else ""
+        lines.append(f"    <card{tag_attr}>")
+        lines.append(f"      <field name=\"Front\">{escape_xml(card['front'])}</field>")
+        lines.append(f"      <field name=\"Back\">{escape_xml(card['back'])}</field>")
+        lines.append("    </card>")
+    lines.append("  </cards>")
+    lines.append("</deck>")
+
+    return "\n".join(lines).encode("utf-8")
+
+
 # ── Interface ─────────────────────────────────────────────────
 
-st.title("🃏 Formatador para Anki")
-st.caption("Cole seu texto, configure as opções e baixe o CSV pronto para importar.")
+st.title("🃏 Formatador de Flashcards")
+st.caption("Converte texto em CSV (Anki) ou XML (AlgoApp) pronto para importar.")
 
 st.divider()
 
@@ -195,7 +252,7 @@ with col1:
     # Pré-seleciona o modo detectado automaticamente
     default_index = mode_options.index(auto_detected) if auto_detected in mode_options else 0
     mode = st.selectbox(
-        "⚙️ Modo",
+        "⚙️ Modo de entrada",
         options=mode_options,
         index=default_index,
         format_func=lambda x: mode_labels[x],
@@ -206,21 +263,33 @@ with col1:
         st.caption(f"✅ Formato detectado automaticamente")
 
 with col2:
-    delimiter_label = st.selectbox(
-        "🔀 Delimitador",
-        options=[";", ","],
-        format_func=lambda x: f"Ponto e vírgula  ( {x} )" if x == ";" else f"Vírgula  ( {x} )",
+    output_format = st.selectbox(
+        "📤 Formato de saída",
+        options=["csv", "xml"],
+        format_func=lambda x: "CSV — Anki / Planilha" if x == "csv" else "XML — AlgoApp",
     )
-    delimiter = delimiter_label  # já é o caractere
 
 with col3:
-    tag = st.text_input("🏷️ Tag Anki (opcional)", placeholder="ex: Biologia::Célula")
+    tag = st.text_input("🏷️ Tag (opcional)", placeholder="ex: Biologia::Célula  ou  tag1,tag2")
+
+# Opções extras por formato
+if output_format == "csv":
+    delimiter = st.select_slider(
+        "🔀 Delimitador CSV",
+        options=[";", ","],
+        value=";",
+        format_func=lambda x: f"Ponto e vírgula ( ; )" if x == ";" else "Vírgula ( , )",
+    )
+else:
+    delimiter = ";"  # não usado no XML, mas necessário para o parser CSV direto
+    deck_name = st.text_input("📚 Nome do deck (AlgoApp)", value="Meu Deck", placeholder="ex: Biologia - Proteínas")
 
 st.divider()
 
 # Processar
 cards: list[dict] = []
 csv_bytes: bytes | None = None
+xml_bytes: bytes | None = None
 error_msg: str = ""
 
 if text_input.strip():
@@ -232,11 +301,15 @@ if text_input.strip():
         cards = parse_manual(text_input.strip())
 
     if cards:
-        csv_bytes = build_csv(cards, delimiter, tag)
+        if output_format == "csv":
+            csv_bytes = build_csv(cards, delimiter, tag)
+        else:
+            _deck = deck_name if "deck_name" in dir() else "Meu Deck"
+            xml_bytes = build_algoapp_xml(cards, _deck, tag)
     else:
         error_msg = "Nenhum flashcard pôde ser gerado. Verifique o formato do texto."
 else:
-    error_msg = "" if not st.session_state.get("tried") else "Cole algum texto antes de gerar o CSV."
+    error_msg = "" if not st.session_state.get("tried") else "Cole algum texto antes de gerar."
 
 # Botões
 btn_col1, btn_col2 = st.columns([1, 2])
@@ -245,7 +318,7 @@ with btn_col1:
     show_preview = st.button("👁 Visualizar preview", use_container_width=True)
 
 with btn_col2:
-    if csv_bytes:
+    if output_format == "csv" and csv_bytes:
         st.download_button(
             label=f"⬇ Baixar flashcards.csv  ({len(cards)} card{'s' if len(cards) != 1 else ''})",
             data=csv_bytes,
@@ -253,8 +326,17 @@ with btn_col2:
             mime="text/csv",
             use_container_width=True,
         )
+    elif output_format == "xml" and xml_bytes:
+        st.download_button(
+            label=f"⬇ Baixar deck.xml  ({len(cards)} card{'s' if len(cards) != 1 else ''})",
+            data=xml_bytes,
+            file_name="deck.xml",
+            mime="application/xml",
+            use_container_width=True,
+        )
     else:
-        st.button("⬇ Baixar flashcards.csv", disabled=True, use_container_width=True)
+        label = "⬇ Baixar flashcards.csv" if output_format == "csv" else "⬇ Baixar deck.xml"
+        st.button(label, disabled=True, use_container_width=True)
 
 # Erros
 if error_msg:
@@ -291,7 +373,7 @@ if show_preview:
 st.divider()
 
 # Dica de importação
-with st.expander("📥 Como importar no Anki"):
+with st.expander("📥 Como importar no Anki (CSV)"):
     st.markdown(
         """
         1. Abra o **Anki** → **Arquivo → Importar**
@@ -305,15 +387,28 @@ with st.expander("📥 Como importar no Anki"):
         """
     )
 
-with st.expander("ℹ️ Sobre os modos de processamento"):
+with st.expander("📥 Como importar no AlgoApp (XML)"):
     st.markdown(
         """
-        | Modo | Quando usar | Exemplo de entrada |
-        |------|-------------|-------------------|
-        | **CSV direto** | Texto já tem `Frente;Verso` em cada linha | `O que é DNA?;Ácido desoxirribonucleico.` |
-        | **Automático** | Texto tem `Pergunta:` / `Resposta:` | `Pergunta: ...\\nResposta: ...` |
-        | **Manual** | Texto corrido sem marcadores | Cada parágrafo vira a frente; verso fica vazio |
+        1. Gere o arquivo com **Formato de saída → XML — AlgoApp**
+        2. Defina o **Nome do deck** antes de baixar
+        3. Abra o **AlgoApp** → menu de importação → selecione `deck.xml`
+        4. O AlgoApp aceita também um `.zip` contendo o XML — útil para incluir mídias
+        5. Os campos gerados são: `Front` (frente) e `Back` (verso), tipo `text`
 
-        > O modo é **detectado automaticamente** ao colar o texto, mas você pode alterar manualmente.
+        > **Dica:** Teste com um deck pequeno primeiro antes de importar centenas de cards.
+        """
+    )
+
+with st.expander("ℹ️ Sobre os modos de entrada"):
+    st.markdown(
+        """
+        | Modo | Quando usar | Exemplo |
+        |------|-------------|---------|
+        | **CSV direto** | Linha já tem `Frente;Verso` | `O que é DNA?;Ácido desoxirribonucleico.` |
+        | **Automático** | Texto com `Pergunta:` / `Resposta:` | `Pergunta: ...\\nResposta: ...` |
+        | **Manual** | Texto corrido sem marcadores | Cada parágrafo → frente; verso vazio |
+
+        > O modo é **detectado automaticamente** ao colar o texto.
         """
     )
